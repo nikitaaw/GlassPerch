@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Globalization;
 using System.Windows;
 using System.Windows.Controls;
@@ -40,7 +41,10 @@ namespace GlassPerch
         private const double ShadowBottom = 42;
         private double _expW = 884, _expH = 580, _winW = 940, _winH = 622;
 
-        private DispatcherTimer _animTimer, _clockTimer, _hoverExpandTimer, _hoverCollapseTimer, _dropLeaveTimer, _toastTimer, _toastNextTimer;
+        private DispatcherTimer _animTimer, _clockTimer, _hoverExpandTimer, _hoverCollapseTimer, _dropLeaveTimer, _toastTimer, _toastNextTimer, _outsideTimer;
+        private IntPtr _hwnd = IntPtr.Zero;
+        private int _myPid = Process.GetCurrentProcess().Id;
+        private bool _prevLmb = false, _prevRmb = false;
         private double _t = 0, _target = 0;
         private bool _pinned = false;
         private bool _dragging = false;
@@ -262,6 +266,7 @@ namespace GlassPerch
                 try
                 {
                     IntPtr hwnd = new WindowInteropHelper(_win).Handle;
+                    _hwnd = hwnd;
                     HwndSource src = HwndSource.FromHwnd(hwnd);
                     if (src != null) src.AddHook(WndProc);
                     if (!Native.RegisterHotKey(hwnd, 1, Native.MOD_CONTROL | Native.MOD_SHIFT | Native.MOD_NOREPEAT, 0x20))
@@ -269,6 +274,12 @@ namespace GlassPerch
                 }
                 catch { }
             };
+
+            // Click anywhere outside the island (other apps, desktop, dock) collapses an open island.
+            _outsideTimer = new DispatcherTimer();
+            _outsideTimer.Interval = TimeSpan.FromMilliseconds(60);
+            _outsideTimer.Tick += delegate { CheckOutsideClick(); };
+            _outsideTimer.Start();
 
             // ------- animation & clock -------
             _animTimer = new DispatcherTimer();
@@ -383,9 +394,47 @@ namespace GlassPerch
         private void TogglePin()
         {
             if (_target < 0.5) { Expand(true); return; }
-            _pinned = !_pinned;
+            if (_pinned) { Collapse(true); return; } // pinned -> close immediately
+            _pinned = true;
             RefreshPin();
-            if (!_pinned && !_panel.IsMouseOver) Collapse(false);
+        }
+
+        private void CheckOutsideClick()
+        {
+            bool lmb = (Native.GetAsyncKeyState(0x01) & 0x8000) != 0;
+            bool rmb = (Native.GetAsyncKeyState(0x02) & 0x8000) != 0;
+            bool downEdge = (lmb && !_prevLmb) || (rmb && !_prevRmb);
+            _prevLmb = lmb; _prevRmb = rmb;
+            if (!downEdge || _target < 0.5 || _dragging || _hwnd == IntPtr.Zero) return;
+            try
+            {
+                Native.POINT pt;
+                if (!Native.GetCursorPos(out pt)) return;
+                IntPtr under = Native.WindowFromPoint(pt);
+                if (under != IntPtr.Zero)
+                {
+                    IntPtr root = Native.GetAncestor(under, Native.GA_ROOT);
+                    if (root == IntPtr.Zero) root = under;
+                    if (root != _hwnd)
+                    {
+                        uint pid;
+                        Native.GetWindowThreadProcessId(root, out pid);
+                        if ((int)pid == _myPid)
+                        {
+                            // Own windows: the dock counts as "outside", dialogs/menus/tooltips do not.
+                            if (App.Dock != null && App.Dock.Handle == root) Collapse(true);
+                            return;
+                        }
+                        Collapse(true);
+                        return;
+                    }
+                }
+                // Click landed on our transparent top-level window: collapse unless it is inside the visible panel.
+                Point local = _panel.PointFromScreen(new Point(pt.X, pt.Y));
+                bool inside = local.X >= 0 && local.Y >= 0 && local.X <= _panel.ActualWidth && local.Y <= _panel.ActualHeight;
+                if (!inside) Collapse(true);
+            }
+            catch { }
         }
 
         private void RefreshPin()
@@ -394,7 +443,7 @@ namespace GlassPerch
             bool pinned = _pinned;
             _pinIcon.Text = pinned ? "\uE840" : "\uE718";
             _pinIcon.Foreground = pinned ? ThemeManager.Accent : ThemeManager.SubText;
-            _pinBtn.ToolTip = pinned ? "Открепить остров" : "Закрепить остров";
+            _pinBtn.ToolTip = pinned ? "Свернуть и открепить" : "Закрепить остров";
         }
 
         public void ApplySettings()

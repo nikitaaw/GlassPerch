@@ -64,6 +64,7 @@ namespace GlassPerch
         private string _signature = "";
         private IntPtr _hwnd = IntPtr.Zero;
         private bool _loaded = false;
+        public IntPtr Handle { get { return _hwnd; } }
 
         private class WinInfo { public IntPtr Hwnd; public int Pid; public string Title; public string Exe; public string ProcName; }
 
