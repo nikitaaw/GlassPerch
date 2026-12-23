@@ -1,0 +1,6 @@
+dist/data/
+tools/
+*.user
+*.suo
+.vs/
+*.log
