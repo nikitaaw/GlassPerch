@@ -47,7 +47,17 @@ namespace GlassPerch
         private MediaState _state = new MediaState();
         private string _selectedApp = "";
         private string _artKey = "";
-        private byte[] _art;
+        private int _artVersion = 0;
+        private byte[] _smtcArt;
+        private byte[] _resolvedArt;
+        private bool _resolvedApplied = false;
+        private string _resolvedKey = "";
+        private string _cacheKey = "";
+        private DateTime _lastSmtcArtTry = DateTime.MinValue;
+        private readonly object _lookupLock = new object();
+        private string _lookupInFlight = "";
+        private Dictionary<string, byte[]> _lookupDone = new Dictionary<string, byte[]>();
+        private Dictionary<string, DateTime> _lookupFailedAt = new Dictionary<string, DateTime>();
         private GlobalSystemMediaTransportControlsSessionManager _manager;
         private GlobalSystemMediaTransportControlsSession _current;
         private long _tlStartTicks = 0;
@@ -90,10 +100,15 @@ namespace GlassPerch
             string raw = aumid.ToLowerInvariant();
             if (raw.Contains("zunemusic") || raw.Contains("media.player") || raw.Contains("mediaplayer") || raw.Contains("wmplayer")) return "Media Player";
             if (raw.Contains("spotify")) return "Spotify";
+            if (raw.Contains("vivaldi")) return "Vivaldi";
+            if (raw.Contains("brave")) return "Brave";
+            if (raw.Contains("opera")) return "Opera";
             if (raw.Contains("msedge")) return "Microsoft Edge";
             if (raw.Contains("chrome")) return "Google Chrome";
+            if (raw.Contains("chromium")) return "Chromium";
             if (raw.Contains("firefox")) return "Firefox";
-            if (raw.Contains("yandex")) return "Яндекс Музыка";
+            if (raw.Contains("yandex.music") || raw.Contains("yandexmusic")) return "Яндекс Музыка";
+            if (raw.Contains("yandex")) return "Яндекс Браузер";
             if (raw.Contains("music")) return "Музыка";
             if (raw.Contains("vlc")) return "VLC";
             if (raw.Contains("aimp")) return "AIMP";
@@ -107,6 +122,24 @@ namespace GlassPerch
             if (s == "App" || s.Length == 0) return "Приложение";
             s = char.ToUpper(s[0]) + s.Substring(1);
             return s;
+        }
+
+        private static byte[] ReadSmtcThumb(GlobalSystemMediaTransportControlsSessionMediaProperties p)
+        {
+            try
+            {
+                if (p == null || p.Thumbnail == null) return null;
+                IRandomAccessStreamWithContentType stream = WaitOp(p.Thumbnail.OpenReadAsync());
+                if (stream == null || stream.Size <= 0 || stream.Size >= 6 * 1024 * 1024) return null;
+                uint size = (uint)stream.Size;
+                DataReader dr = new DataReader(stream.GetInputStreamAt(0));
+                WaitOp(dr.LoadAsync(size));
+                byte[] buf = new byte[size];
+                dr.ReadBytes(buf);
+                dr.Dispose();
+                return buf;
+            }
+            catch { return null; }
         }
 
         private void Poll()
@@ -157,11 +190,13 @@ namespace GlassPerch
                     try { aumid = chosen.SourceAppUserModelId ?? ""; } catch { }
                     st.SelectedApp = aumid;
                     st.Source = FriendlyName(aumid);
+                    GlobalSystemMediaTransportControlsSessionMediaProperties mediaProps = null;
                     try
                     {
                         GlobalSystemMediaTransportControlsSessionMediaProperties p = WaitOp(chosen.TryGetMediaPropertiesAsync());
                         if (p != null)
                         {
+                            mediaProps = p;
                             st.Title = p.Title ?? "";
                             st.Artist = p.Artist ?? "";
                             st.Album = p.AlbumTitle ?? "";
@@ -188,32 +223,99 @@ namespace GlassPerch
                     catch { }
                     try
                     {
-                        string key = st.Title + "|" + st.Artist + "|" + st.Album;
+                        string title = st.Title ?? "", artist = st.Artist ?? "", album = st.Album ?? "";
+                        string key = title + "|" + artist + "|" + album;
                         if (key != _artKey)
                         {
-                            _artKey = key; _art = null;
-                            GlobalSystemMediaTransportControlsSessionMediaProperties p = null;
-                            try { p = WaitOp(chosen.TryGetMediaPropertiesAsync()); } catch { }
-                            if (p != null && p.Thumbnail != null)
+                            _artKey = key;
+                            _artVersion++;
+                            _smtcArt = null;
+                            _resolvedArt = null;
+                            _resolvedApplied = false;
+                            _resolvedKey = "";
+                            _lastSmtcArtTry = DateTime.MinValue;
+                            _cacheKey = ArtCache.KeyFor(title, artist, album);
+                            byte[] cached = ArtCache.Load(_cacheKey);
+                            if (cached != null)
                             {
-                                IRandomAccessStreamWithContentType stream = WaitOp(p.Thumbnail.OpenReadAsync());
-                                if (stream != null && stream.Size > 0 && stream.Size < 6 * 1024 * 1024)
-                                {
-                                    try
-                                    {
-                                        uint size = (uint)stream.Size;
-                                        DataReader dr = new DataReader(stream.GetInputStreamAt(0));
-                                        WaitOp(dr.LoadAsync(size));
-                                        byte[] buf = new byte[size];
-                                        dr.ReadBytes(buf);
-                                        dr.Dispose();
-                                        _art = buf;
-                                    }
-                                    catch { }
-                                }
+                                _resolvedArt = cached;
+                                _resolvedApplied = true;
+                                _resolvedKey = key;
                             }
                         }
-                        st.Art = _art; st.ArtKey = _artKey;
+
+                        // 1) Thumbnail from the Windows media session (may appear a bit later than metadata).
+                        if (_smtcArt == null && (DateTime.UtcNow - _lastSmtcArtTry).TotalSeconds >= 2.0)
+                        {
+                            _lastSmtcArtTry = DateTime.UtcNow;
+                            byte[] smtc = ReadSmtcThumb(mediaProps);
+                            if (smtc != null)
+                            {
+                                _smtcArt = smtc;
+                                _artVersion++;
+                            }
+                        }
+
+                        // 2) Real video cover from history/search (YouTube, VK Video, Dzen, Kion, Rutube and other sites).
+                        byte[] lookupResult = null;
+                        bool lookupFinished = false;
+                        lock (_lookupLock)
+                        {
+                            if (_lookupDone.TryGetValue(key, out lookupResult))
+                            {
+                                _lookupDone.Remove(key);
+                                lookupFinished = true;
+                            }
+                        }
+                        if (lookupFinished && lookupResult != null && key == _artKey && !_resolvedApplied)
+                        {
+                            _resolvedArt = lookupResult;
+                            _resolvedApplied = true;
+                            _resolvedKey = key;
+                            _artVersion++;
+                            ArtCache.Save(_cacheKey, lookupResult);
+                        }
+
+                        bool browserSource = BrowserHistory.IsBrowser(aumid);
+                        bool wantLookup = !_resolvedApplied && (browserSource || _smtcArt == null) && title.Trim().Length > 0;
+                        if (wantLookup)
+                        {
+                            bool startLookup = false;
+                            lock (_lookupLock)
+                            {
+                                if (_lookupInFlight != key)
+                                {
+                                    DateTime failAt;
+                                    bool failedRecently = _lookupFailedAt.TryGetValue(key, out failAt) && (DateTime.UtcNow - failAt).TotalSeconds < 180;
+                                    if (!failedRecently)
+                                    {
+                                        _lookupInFlight = key;
+                                        startLookup = true;
+                                    }
+                                }
+                            }
+                            if (startLookup)
+                            {
+                                string lk = key, t = title, ar = artist, al = album, au = aumid;
+                                ThreadPool.QueueUserWorkItem(delegate
+                                {
+                                    byte[] res = null;
+                                    try { res = VideoArtResolver.Resolve(t, ar, al, au); } catch { }
+                                    lock (_lookupLock)
+                                    {
+                                        _lookupDone[lk] = res;
+                                        if (res == null) _lookupFailedAt[lk] = DateTime.UtcNow;
+                                        if (_lookupInFlight == lk) _lookupInFlight = "";
+                                        if (_lookupDone.Count > 16) _lookupDone.Clear();
+                                        if (_lookupFailedAt.Count > 32) _lookupFailedAt.Clear();
+                                    }
+                                });
+                            }
+                        }
+
+                        byte[] effective = (_resolvedApplied && _resolvedArt != null) ? _resolvedArt : _smtcArt;
+                        st.Art = effective;
+                        st.ArtKey = key + "#" + _artVersion;
                     }
                     catch { }
                 }

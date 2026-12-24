@@ -247,6 +247,18 @@ namespace GlassPerch
                 BitmapImage bmp = MediaService.ImageFromBytes(s.Art);
                 if (bmp != null)
                 {
+                    // Video thumbnails are 16:9 — show them as a wide card instead of centre-cropping to a square.
+                    double ratio = bmp.PixelWidth / (double)Math.Max(1, bmp.PixelHeight);
+                    if (ratio > 1.28)
+                    {
+                        _artBox.Width = 228; _artBox.Height = 128;
+                        _artBox.CornerRadius = new CornerRadius(18);
+                    }
+                    else
+                    {
+                        _artBox.Width = 164; _artBox.Height = 164;
+                        _artBox.CornerRadius = new CornerRadius(26);
+                    }
                     ImageBrush brush = new ImageBrush(bmp);
                     brush.Stretch = Stretch.UniformToFill;
                     _artBox.Background = brush;
@@ -254,6 +266,8 @@ namespace GlassPerch
                 }
                 else
                 {
+                    _artBox.Width = 164; _artBox.Height = 164;
+                    _artBox.CornerRadius = new CornerRadius(26);
                     _artBox.Background = ThemeManager.AccentSoft;
                     _artBox.Child = Ui.Icon("\uE8D6", 48, ThemeManager.Accent);
                 }
