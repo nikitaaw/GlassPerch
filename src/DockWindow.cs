@@ -57,6 +57,7 @@ namespace GlassPerch
         private AppController _app;
         private Window _win;
         private Border _panel;
+        private ScrollViewer _scroll;
         private StackPanel _itemsPanel;
         private TextBlock _clockTime, _clockDate, _batteryText;
         private TextBlock _startGlyph;
@@ -65,6 +66,9 @@ namespace GlassPerch
         private IntPtr _hwnd = IntPtr.Zero;
         private bool _loaded = false;
         public IntPtr Handle { get { return _hwnd; } }
+
+        private string Position { get { string p = SettingsStore.Current.DockPosition; return p ?? "bottom"; } }
+        private bool Vertical { get { string p = Position; return p == "left" || p == "right"; } }
 
         private class WinInfo { public IntPtr Hwnd; public int Pid; public string Title; public string Exe; public string ProcName; }
 
@@ -105,7 +109,13 @@ namespace GlassPerch
             _itemsPanel = new StackPanel();
             _itemsPanel.Orientation = Orientation.Horizontal;
             _itemsPanel.VerticalAlignment = VerticalAlignment.Center;
-            _panel.Child = _itemsPanel;
+            _scroll = new ScrollViewer();
+            _scroll.Focusable = false;
+            _scroll.CanContentScroll = false;
+            _scroll.VerticalScrollBarVisibility = ScrollBarVisibility.Disabled;
+            _scroll.HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled;
+            _scroll.Content = _itemsPanel;
+            _panel.Child = _scroll;
             _win.Content = _panel;
 
             _win.MouseRightButtonUp += delegate(object s, MouseButtonEventArgs e)
@@ -185,15 +195,76 @@ namespace GlassPerch
         {
             double sw = SystemParameters.PrimaryScreenWidth;
             double sh = SystemParameters.PrimaryScreenHeight;
-            bool top = SettingsStore.Current.DockOnTop;
+            string pos = Position;
             bool replace = SettingsStore.Current.DockReplaceTaskbar;
-            _panel.VerticalAlignment = top ? VerticalAlignment.Top : VerticalAlignment.Bottom;
-            _panel.Margin = top ? new Thickness(0, 8, 0, 0) : new Thickness(0, 0, 0, 8);
-            double edge;
-            if (replace) edge = top ? 0 : sh;
-            else edge = top ? Math.Max(0, SystemParameters.WorkArea.Top) : Math.Min(sh, SystemParameters.WorkArea.Bottom);
-            _win.Top = top ? edge : Math.Max(0, edge - _win.Height);
-            _win.Left = Math.Round((sw - _win.Width) / 2.0);
+            double workLeft = 0, workTop = 0, workRight = sw, workBottom = sh;
+            if (!replace)
+            {
+                Rect wa = SystemParameters.WorkArea;
+                workLeft = Math.Max(0, wa.Left);
+                workTop = Math.Max(0, wa.Top);
+                workRight = Math.Min(sw, wa.Right);
+                workBottom = Math.Min(sh, wa.Bottom);
+            }
+            if (pos == "left" || pos == "right")
+            {
+                double winW = 120;
+                double bandH = Math.Max(240, workBottom - workTop);
+                _win.Width = winW;
+                _win.Height = bandH;
+                _win.Top = workTop;
+                _win.Left = pos == "left" ? workLeft : Math.Max(0, workRight - winW);
+                _panel.HorizontalAlignment = pos == "left" ? HorizontalAlignment.Left : HorizontalAlignment.Right;
+                _panel.VerticalAlignment = VerticalAlignment.Center;
+                _panel.Margin = pos == "left" ? new Thickness(12, 0, 0, 0) : new Thickness(0, 0, 12, 0);
+                _panel.CornerRadius = new CornerRadius(20);
+                _panel.Padding = new Thickness(8, 10, 8, 10);
+                _panel.MinHeight = 0;
+                _panel.MaxHeight = Math.Max(200, bandH - 24);
+                _panel.MaxWidth = double.PositiveInfinity;
+            }
+            else
+            {
+                bool top = pos == "top";
+                double winW = Math.Min(workRight - workLeft, 1160);
+                double winH = 104;
+                _win.Width = winW;
+                _win.Height = winH;
+                _win.Left = Math.Round(workLeft + (workRight - workLeft - winW) / 2.0);
+                // Leave room above a top dock for the island pill so they do not cover each other.
+                _win.Top = top ? (workTop + 40) : Math.Max(0, workBottom - winH);
+                _panel.HorizontalAlignment = HorizontalAlignment.Center;
+                _panel.VerticalAlignment = top ? VerticalAlignment.Top : VerticalAlignment.Bottom;
+                _panel.Margin = top ? new Thickness(0, 8, 0, 0) : new Thickness(0, 0, 0, 8);
+                _panel.CornerRadius = new CornerRadius(20);
+                _panel.Padding = new Thickness(12, 8, 14, 8);
+                _panel.MinHeight = 58;
+                _panel.MaxHeight = double.PositiveInfinity;
+                _panel.MaxWidth = Math.Max(200, (workRight - workLeft) - 24);
+            }
+            ApplyOrientation();
+        }
+
+        private void ApplyOrientation()
+        {
+            bool v = Vertical;
+            _itemsPanel.Orientation = v ? Orientation.Vertical : Orientation.Horizontal;
+            _itemsPanel.HorizontalAlignment = HorizontalAlignment.Center;
+            _itemsPanel.VerticalAlignment = VerticalAlignment.Center;
+            if (v)
+            {
+                _scroll.VerticalScrollBarVisibility = ScrollBarVisibility.Auto;
+                _scroll.HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled;
+                _scroll.MaxHeight = Math.Max(160, _panel.MaxHeight - 20);
+                _scroll.MaxWidth = double.PositiveInfinity;
+            }
+            else
+            {
+                _scroll.VerticalScrollBarVisibility = ScrollBarVisibility.Disabled;
+                _scroll.HorizontalScrollBarVisibility = ScrollBarVisibility.Auto;
+                _scroll.MaxHeight = double.PositiveInfinity;
+                _scroll.MaxWidth = Math.Max(160, _panel.MaxWidth - 26);
+            }
         }
 
         public void RefreshAll()
@@ -295,6 +366,7 @@ namespace GlassPerch
             List<WinInfo> shown = new List<WinInfo>();
             HashSet<string> seenProc = new HashSet<string>();
             StringBuilder sig = new StringBuilder();
+            int runLimit = Vertical ? 5 : 8;
             foreach (WinInfo w in wins)
             {
                 string proc = GetProcName(w.Pid);
@@ -306,12 +378,13 @@ namespace GlassPerch
                 w.Exe = GetExePath(w.Pid);
                 shown.Add(w);
                 sig.Append(w.Hwnd.ToInt64()).Append('|').Append(w.Title).Append('|');
-                if (shown.Count >= 8) break;
+                if (shown.Count >= runLimit) break;
             }
             IntPtr fg = Native.GetForegroundWindow();
             sig.Append("|fg=").Append(fg.ToInt64());
             sig.Append("|pins=").Append(string.Join(",", SettingsStore.Current.PinnedApps.ToArray()));
             sig.Append("|theme=").Append(ThemeManager.IsDark);
+            sig.Append("|pos=").Append(Position);
             string signature = sig.ToString();
             UpdateRightCluster(fg);
             if (signature == _signature && _itemsPanel.Children.Count > 0) return;
@@ -325,16 +398,20 @@ namespace GlassPerch
         {
             _itemsPanel.Children.Clear();
             _clockTime = null; _clockDate = null; _batteryText = null;
+            bool v = Vertical;
+            double box = v ? 38 : 44;
+            double iconSz = v ? 22 : 26;
+            double startBox = v ? 38 : 42;
 
             // start button
             Clickable start = new Clickable();
-            start.Width = 42; start.Height = 42; start.CornerRadius = new CornerRadius(12);
+            start.Width = startBox; start.Height = startBox; start.CornerRadius = new CornerRadius(12);
             start.HoverBg = ThemeManager.Hover;
-            start.Margin = new Thickness(0, 0, 4, 0);
+            start.Margin = v ? new Thickness(0, 0, 0, 3) : new Thickness(0, 0, 4, 0);
             start.ToolTip = "Пуск";
             System.Windows.Controls.Primitives.UniformGrid sg = new System.Windows.Controls.Primitives.UniformGrid();
             sg.Columns = 2; sg.Rows = 2;
-            sg.Width = 22; sg.Height = 22;
+            sg.Width = v ? 20 : 22; sg.Height = v ? 20 : 22;
             sg.HorizontalAlignment = HorizontalAlignment.Center;
             sg.VerticalAlignment = VerticalAlignment.Center;
             for (int i = 0; i < 4; i++)
@@ -363,35 +440,44 @@ namespace GlassPerch
             {
                 WinInfo info = w;
                 Clickable item = new Clickable();
-                item.Width = 44; item.Height = 44; item.CornerRadius = new CornerRadius(12);
+                item.Width = box; item.Height = box; item.CornerRadius = new CornerRadius(12);
                 item.HoverBg = ThemeManager.Hover;
-                item.Margin = new Thickness(2, 0, 2, 0);
+                item.Margin = v ? new Thickness(0, 1, 0, 1) : new Thickness(2, 0, 2, 0);
                 item.ToolTip = w.Title;
                 Grid g = new Grid();
                 ImageSource img = !string.IsNullOrEmpty(w.Exe) ? IconHelper.Get(w.Exe) : null;
                 if (img != null)
                 {
                     Image im = new Image();
-                    im.Source = img; im.Width = 26; im.Height = 26;
+                    im.Source = img; im.Width = iconSz; im.Height = iconSz;
                     im.HorizontalAlignment = HorizontalAlignment.Center; im.VerticalAlignment = VerticalAlignment.Center;
-                    im.Margin = new Thickness(0, -2, 0, 0);
+                    im.Margin = v ? new Thickness(0, -1, 0, 0) : new Thickness(0, -2, 0, 0);
                     RenderOptions.SetBitmapScalingMode(im, BitmapScalingMode.HighQuality);
                     g.Children.Add(im);
                 }
                 else
                 {
                     string letter = string.IsNullOrEmpty(w.ProcName) ? "?" : w.ProcName.Substring(0, 1).ToUpperInvariant();
-                    TextBlock lt = Ui.T(letter, 16, ThemeManager.Text, FontWeights.Bold);
+                    TextBlock lt = Ui.T(letter, v ? 14 : 16, ThemeManager.Text, FontWeights.Bold);
                     lt.HorizontalAlignment = HorizontalAlignment.Center; lt.VerticalAlignment = VerticalAlignment.Center;
                     lt.Margin = new Thickness(0, -2, 0, 0);
                     g.Children.Add(lt);
                 }
                 bool isFg = (w.Hwnd == fg);
                 Border bar = new Border();
-                bar.Height = 3; bar.Width = isFg ? 18 : 5; bar.CornerRadius = new CornerRadius(1.5);
                 bar.Background = isFg ? ThemeManager.Accent : ThemeManager.SubText;
-                bar.HorizontalAlignment = HorizontalAlignment.Center; bar.VerticalAlignment = VerticalAlignment.Bottom;
-                bar.Margin = new Thickness(0, 0, 0, 5);
+                if (v)
+                {
+                    bar.Width = 3; bar.Height = isFg ? 14 : 4; bar.CornerRadius = new CornerRadius(1.5);
+                    bar.HorizontalAlignment = HorizontalAlignment.Left; bar.VerticalAlignment = VerticalAlignment.Center;
+                    bar.Margin = new Thickness(3, 0, 0, 0);
+                }
+                else
+                {
+                    bar.Height = 3; bar.Width = isFg ? 18 : 5; bar.CornerRadius = new CornerRadius(1.5);
+                    bar.HorizontalAlignment = HorizontalAlignment.Center; bar.VerticalAlignment = VerticalAlignment.Bottom;
+                    bar.Margin = new Thickness(0, 0, 0, 5);
+                }
                 g.Children.Add(bar);
                 item.Child = g;
                 item.Clicked += delegate { ClickWindow(info); };
@@ -402,17 +488,19 @@ namespace GlassPerch
             _itemsPanel.Children.Add(MakeSeparator());
 
             // gear button
-            Clickable gear = Ui.IconButton("\uE713", "Настройки GlassPerch", delegate { _app.OpenSettings(); }, 36, 15, null, ThemeManager.SubText);
+            Clickable gear = Ui.IconButton("\uE713", "Настройки GlassPerch", delegate { _app.OpenSettings(); }, v ? 32 : 36, v ? 14 : 15, null, ThemeManager.SubText);
+            if (v) gear.Margin = new Thickness(0, 2, 0, 2);
             _itemsPanel.Children.Add(gear);
 
             // clock
             StackPanel clock = Ui.Col();
             clock.VerticalAlignment = VerticalAlignment.Center;
-            clock.Margin = new Thickness(10, 0, 8, 0);
+            clock.HorizontalAlignment = HorizontalAlignment.Center;
+            clock.Margin = v ? new Thickness(0, 8, 0, 4) : new Thickness(10, 0, 8, 0);
             _clockTime = Ui.T("", 14, ThemeManager.Text, FontWeights.SemiBold);
-            _clockTime.HorizontalAlignment = HorizontalAlignment.Right;
+            _clockTime.HorizontalAlignment = v ? HorizontalAlignment.Center : HorizontalAlignment.Right;
             _clockDate = Ui.T("", 10.5, ThemeManager.SubText);
-            _clockDate.HorizontalAlignment = HorizontalAlignment.Right;
+            _clockDate.HorizontalAlignment = v ? HorizontalAlignment.Center : HorizontalAlignment.Right;
             clock.Children.Add(_clockTime);
             clock.Children.Add(_clockDate);
             _itemsPanel.Children.Add(clock);
@@ -420,7 +508,8 @@ namespace GlassPerch
             // battery
             _batteryText = Ui.T("", 11.5, ThemeManager.SubText, FontWeights.SemiBold);
             _batteryText.VerticalAlignment = VerticalAlignment.Center;
-            _batteryText.Margin = new Thickness(0, 0, 2, 0);
+            _batteryText.HorizontalAlignment = v ? HorizontalAlignment.Center : HorizontalAlignment.Left;
+            _batteryText.Margin = v ? new Thickness(0, 0, 0, 2) : new Thickness(0, 0, 2, 0);
             _itemsPanel.Children.Add(_batteryText);
 
             RefreshClock();
@@ -429,35 +518,48 @@ namespace GlassPerch
 
         private Border MakeSeparator()
         {
+            bool v = Vertical;
             Border sep = new Border();
-            sep.Width = 1; sep.Height = 24;
             sep.Background = ThemeManager.Divider;
-            sep.Margin = new Thickness(8, 0, 8, 0);
-            sep.VerticalAlignment = VerticalAlignment.Center;
+            if (v)
+            {
+                sep.Width = 22; sep.Height = 1;
+                sep.Margin = new Thickness(0, 6, 0, 6);
+                sep.HorizontalAlignment = HorizontalAlignment.Center;
+            }
+            else
+            {
+                sep.Width = 1; sep.Height = 24;
+                sep.Margin = new Thickness(8, 0, 8, 0);
+                sep.VerticalAlignment = VerticalAlignment.Center;
+            }
             return sep;
         }
 
         private Clickable BuildPinnedItem(string target)
         {
+            bool v = Vertical;
+            double box = v ? 38 : 44;
+            double iconSz = v ? 22 : 26;
             Clickable item = new Clickable();
-            item.Width = 44; item.Height = 44; item.CornerRadius = new CornerRadius(12);
+            item.Width = box; item.Height = box; item.CornerRadius = new CornerRadius(12);
             item.HoverBg = ThemeManager.Hover;
-            item.Margin = new Thickness(2, 0, 2, 0);
+            item.Margin = v ? new Thickness(0, 1, 0, 1) : new Thickness(2, 0, 2, 0);
             item.ToolTip = DockItem.LabelFor(target);
             ImageSource img = IconHelper.Get(target);
             if (img != null)
             {
                 Image im = new Image();
-                im.Source = img; im.Width = 26; im.Height = 26;
+                im.Source = img; im.Width = iconSz; im.Height = iconSz;
                 im.HorizontalAlignment = HorizontalAlignment.Center; im.VerticalAlignment = VerticalAlignment.Center;
-                im.Margin = new Thickness(0, -2, 0, 0);
+                im.Margin = v ? new Thickness(0, -1, 0, 0) : new Thickness(0, -2, 0, 0);
                 RenderOptions.SetBitmapScalingMode(im, BitmapScalingMode.HighQuality);
                 item.Child = im;
             }
             else
             {
-                TextBlock gi = Ui.Icon(target.StartsWith("ms-settings") ? "\uE713" : "\uE7C3", 20, ThemeManager.Text);
-                gi.Margin = new Thickness(0, -2, 0, 0);
+                TextBlock gi = Ui.Icon(target.StartsWith("ms-settings") ? "\uE713" : "\uE7C3", v ? 18 : 20, ThemeManager.Text);
+                gi.Margin = v ? new Thickness(0, -1, 0, 0) : new Thickness(0, -2, 0, 0);
                 item.Child = gi;
             }
             item.Clicked += delegate { ClickPinned(target); };

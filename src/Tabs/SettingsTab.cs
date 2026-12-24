@@ -419,7 +419,7 @@ namespace GlassPerch
         private Border BuildDockCard(AppSettings s)
         {
             StackPanel sp = Ui.Col();
-            sp.Children.Add(CardHead("Док", "Стеклянная панель внизу (или вверху) экрана вместо панели задач Windows: закреплённые и открытые приложения, часы и заряд."));
+            sp.Children.Add(CardHead("Док", "Стеклянная панель внизу, вверху или сбоку экрана вместо панели задач Windows: закреплённые и открытые приложения, часы и заряд."));
             StackPanel opts = Ui.Col();
             opts.Margin = new Thickness(-8, 8, 0, 0);
             opts.Children.Add(Ui.Check("Включить док (замена панели задач)", s.DockEnabled, delegate(bool v)
@@ -430,11 +430,39 @@ namespace GlassPerch
             {
                 s.DockReplaceTaskbar = v; SettingsStore.Save(); _app.UpdateDock(); Rebuild(true);
             }));
-            opts.Children.Add(Ui.Check("Расположить док сверху экрана", s.DockOnTop, delegate(bool v)
-            {
-                s.DockOnTop = v; SettingsStore.Save(); _app.UpdateDock();
-            }));
             sp.Children.Add(opts);
+
+            StackPanel posRow = new StackPanel();
+            posRow.Orientation = Orientation.Horizontal;
+            posRow.Margin = new Thickness(2, 10, 0, 2);
+            TextBlock plbl = Ui.T("Положение дока", 13, ThemeManager.SubText);
+            plbl.Margin = new Thickness(0, 0, 12, 0);
+            plbl.VerticalAlignment = VerticalAlignment.Center;
+            posRow.Children.Add(plbl);
+            string[] posIds = new string[] { "bottom", "top", "left", "right" };
+            string[] posTitles = new string[] { "Снизу", "Сверху", "Слева", "Справа" };
+            for (int pi = 0; pi < posIds.Length; pi++)
+            {
+                string pos = posIds[pi];
+                bool sel = s.DockPosition == pos;
+                Clickable pill = new Clickable();
+                pill.CornerRadius = new CornerRadius(10);
+                pill.Padding = new Thickness(12, 6, 12, 6);
+                pill.NormalBg = sel ? ThemeManager.AccentSoft : ThemeManager.Card;
+                pill.HoverBg = sel ? ThemeManager.AccentSoft : ThemeManager.Hover;
+                pill.Margin = new Thickness(0, 0, 6, 0);
+                pill.Child = Ui.T(posTitles[pi], 12.5, ThemeManager.Text, sel ? (FontWeight?)FontWeights.SemiBold : FontWeights.Normal);
+                pill.Clicked += delegate
+                {
+                    s.DockPosition = pos;
+                    s.DockOnTop = pos == "top";
+                    SettingsStore.Save();
+                    _app.UpdateDock();
+                    Rebuild(true);
+                };
+                posRow.Children.Add(pill);
+            }
+            sp.Children.Add(posRow);
 
             TextBlock pl = Ui.T("Закреплённые программы", 12.5, ThemeManager.SubText, FontWeights.SemiBold);
             pl.Margin = new Thickness(2, 8, 0, 4);

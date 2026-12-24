@@ -21,6 +21,7 @@ namespace GlassPerch
         public bool DockEnabled = false;
         public bool DockReplaceTaskbar = false;
         public bool DockOnTop = false;
+        public string DockPosition = "bottom"; // bottom | top | left | right
         public bool ShelfMove = false;
         public List<string> PinnedApps = null;
         public bool FirstRunDone = false;
@@ -72,6 +73,10 @@ namespace GlassPerch
             catch { Current = new AppSettings(); }
             if (Current.Sections == null) Current.Sections = new Dictionary<string, bool>();
             if (Current.PinnedApps == null) Current.PinnedApps = DefaultPinned();
+            if (string.IsNullOrEmpty(Current.DockPosition)) Current.DockPosition = Current.DockOnTop ? "top" : "bottom";
+            if (Current.DockPosition == "bottom" && Current.DockOnTop) Current.DockPosition = "top"; // migrate old setting
+            if (Current.DockPosition != "bottom" && Current.DockPosition != "top" && Current.DockPosition != "left" && Current.DockPosition != "right") Current.DockPosition = "bottom";
+            Current.DockOnTop = Current.DockPosition == "top";
             if (Current.Opacity < 0.35) Current.Opacity = 0.93;
             if (Current.Opacity > 1) Current.Opacity = 1;
         }
